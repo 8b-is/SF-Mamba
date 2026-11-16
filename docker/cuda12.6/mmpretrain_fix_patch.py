@@ -1,6 +1,22 @@
 import os
 import sys
+import re
 import transformers
+
+
+PRUNING_COMPAT = """
+
+def find_pruneable_heads_and_indices(heads, n_heads, head_size, already_pruned_heads):
+    # Indices refer to the remaining heads after previous pruning operations.
+    import torch
+    heads = set(heads) - set(already_pruned_heads)
+    mask = torch.ones((n_heads, head_size), dtype=torch.bool)
+    for head in heads:
+        offset = sum(1 for removed in already_pruned_heads if removed < head)
+        mask[head - offset] = False
+    indices = torch.arange(n_heads * head_size, dtype=torch.long)[mask.reshape(-1)]
+    return heads, indices
+"""
 
 def fix_imports(directory):
     for root, _, files in os.walk(directory):
@@ -76,6 +92,23 @@ def fix_imports(directory):
                         with open(filepath, "w", encoding="utf-8") as f:
                             f.write(new_content)
                         print(f"Updated: {filepath}")
+
+                # Transformers 5 removed this helper while MMPReTrain still calls it.
+                # Keep a local implementation in the patched consumer module.
+                with open(filepath, "r", encoding="utf-8") as f:
+                    patched = f.read()
+                if "find_pruneable_heads_and_indices(" in patched:
+                    patched = re.sub(
+                        r"(?m)^(\s*from transformers\.pytorch_utils import )(.*)$",
+                        lambda match: match[1] + ", ".join(
+                            name.strip() for name in match[2].split(",")
+                            if name.strip() != "find_pruneable_heads_and_indices"),
+                        patched,
+                    )
+                    if "\ndef find_pruneable_heads_and_indices(" not in patched:
+                        patched += PRUNING_COMPAT
+                    with open(filepath, "w", encoding="utf-8") as f:
+                        f.write(patched)
 
 
 
